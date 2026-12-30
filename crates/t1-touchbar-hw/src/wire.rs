@@ -8,7 +8,9 @@ use crate::{
     packet::{self, Packet, PacketError},
 };
 
-pub const PROTOCOL_MINOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 2;
+/// The first minor version with [`SetKey`].
+pub const SET_KEY_MINOR: u16 = 2;
 pub const MAX_BUFFERS: u32 = 3;
 pub const MAX_DAMAGE_RECTANGLES: usize = 64;
 pub const MAX_CONTACTS: usize = 10;
@@ -26,6 +28,7 @@ pub enum MessageType {
     CancelTouchId = 0x0007,
     StepDisplayBrightness = 0x0008,
     StepKeyboardBacklight = 0x0009,
+    SetKey = 0x000a,
     HelloAck = 0x8001,
     Ack = 0x8002,
     Error = 0x8003,
@@ -50,7 +53,8 @@ impl MessageType {
             | Self::SetKeyboardBacklight
             | Self::CancelTouchId
             | Self::StepDisplayBrightness
-            | Self::StepKeyboardBacklight => Direction::ClientToService,
+            | Self::StepKeyboardBacklight
+            | Self::SetKey => Direction::ClientToService,
             Self::HelloAck | Self::Ack | Self::Error | Self::FrameReleased | Self::InputFrame => {
                 Direction::ServiceToClient
             }
@@ -68,7 +72,8 @@ impl MessageType {
             | Self::SetKeyboardBacklight
             | Self::CancelTouchId
             | Self::StepDisplayBrightness
-            | Self::StepKeyboardBacklight => MessageClass::Request,
+            | Self::StepKeyboardBacklight
+            | Self::SetKey => MessageClass::Request,
             Self::HelloAck | Self::Ack | Self::Error => MessageClass::Response,
             Self::FrameReleased | Self::InputFrame => MessageClass::Event,
         }
@@ -94,6 +99,7 @@ impl MessageType {
             0x0007 => Self::CancelTouchId,
             0x0008 => Self::StepDisplayBrightness,
             0x0009 => Self::StepKeyboardBacklight,
+            0x000a => Self::SetKey,
             0x8001 => Self::HelloAck,
             0x8002 => Self::Ack,
             0x8003 => Self::Error,
@@ -318,6 +324,13 @@ pub struct TapKeys {
     pub keys: Vec<KeyCode>,
 }
 
+/// Presses a key, or lets it go. Asking for the state it is in does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetKey {
+    pub key: KeyCode,
+    pub pressed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameReleased {
     pub buffer_id: u32,
@@ -364,6 +377,7 @@ pub enum ClientMessage {
     CancelTouchId,
     StepDisplayBrightness(StepDirection),
     StepKeyboardBacklight(StepDirection),
+    SetKey(SetKey),
     Unknown(UnknownRequest),
 }
 
@@ -380,6 +394,7 @@ impl ClientMessage {
             Self::CancelTouchId => Some(MessageType::CancelTouchId),
             Self::StepDisplayBrightness(_) => Some(MessageType::StepDisplayBrightness),
             Self::StepKeyboardBacklight(_) => Some(MessageType::StepKeyboardBacklight),
+            Self::SetKey(_) => Some(MessageType::SetKey),
             Self::Unknown(_) => None,
         }
     }
@@ -539,6 +554,7 @@ pub fn decode_client(
         MessageType::StepKeyboardBacklight => {
             ClientMessage::StepKeyboardBacklight(decode_step_direction(packet.payload)?)
         }
+        MessageType::SetKey => ClientMessage::SetKey(decode_set_key(packet.payload)?),
         _ => return Err(WireError::WrongDirection),
     };
     Ok(Envelope {
@@ -692,6 +708,11 @@ fn encode_client_payload(
         ClientMessage::CancelTouchId => {}
         ClientMessage::StepDisplayBrightness(direction)
         | ClientMessage::StepKeyboardBacklight(direction) => payload.push(*direction as u8),
+        ClientMessage::SetKey(change) => {
+            payload.extend_from_slice(&change.key.wire_value().to_le_bytes());
+            payload.push(u8::from(change.pressed));
+            payload.push(0);
+        }
         ClientMessage::Unknown(_) => unreachable!(),
     }
     Ok((message_type.wire_value(), payload))
@@ -884,6 +905,15 @@ fn decode_tap_keys(payload: &[u8]) -> Result<TapKeys, WireError> {
         }
     }
     Ok(TapKeys { keys })
+}
+
+fn decode_set_key(payload: &[u8]) -> Result<SetKey, WireError> {
+    require_length(payload, 4)?;
+    require_reserved(&payload[3..])?;
+    Ok(SetKey {
+        key: KeyCode::from_wire(read_u16(payload, 0)).ok_or(WireError::InvalidRange)?,
+        pressed: decode_bool(payload[2])?,
+    })
 }
 
 fn encode_keys(keys: &TapKeys, payload: &mut Vec<u8>) -> Result<(), WireError> {
@@ -1116,6 +1146,7 @@ mod tests {
         assert_eq!(MessageType::CancelTouchId.wire_value(), 0x0007);
         assert_eq!(MessageType::StepDisplayBrightness.wire_value(), 0x0008);
         assert_eq!(MessageType::StepKeyboardBacklight.wire_value(), 0x0009);
+        assert_eq!(MessageType::SetKey.wire_value(), 0x000a);
         assert_eq!(MessageType::HelloAck.wire_value(), 0x8001);
         assert_eq!(MessageType::InputFrame.wire_value(), 0x9002);
         assert_eq!(FeatureBits::SEALED_MEMFD_FRAMES.bits(), 0x01);
@@ -1284,6 +1315,13 @@ mod tests {
                 ClientMessage::StepKeyboardBacklight(StepDirection::Up),
                 vec![9, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
             ),
+            (
+                ClientMessage::SetKey(SetKey {
+                    key: KeyCode::F12,
+                    pressed: true,
+                }),
+                vec![10, 0, 4, 0, 0, 0, 1, 0, 0, 0, 88, 0, 1, 0],
+            ),
         ];
         for (message, tail) in cases {
             let encoded = encode_client(
@@ -1296,6 +1334,30 @@ mod tests {
             .expect("valid action");
             assert_eq!(&encoded[6..], tail);
         }
+    }
+
+    #[test]
+    fn set_key_decodes_and_rejects_malformed_payloads() {
+        let decode = |payload: &[u8]| {
+            decode_client(
+                &packet(0x000a, 1, payload),
+                no_ancillary(),
+                Some(dimensions()),
+            )
+            .map(|envelope| envelope.message)
+        };
+        assert_eq!(
+            decode(&[1, 0, 0, 0]),
+            Ok(ClientMessage::SetKey(SetKey {
+                key: KeyCode::Escape,
+                pressed: false,
+            }))
+        );
+        // Only the allowlist: 30 is A.
+        assert_eq!(decode(&[30, 0, 1, 0]), Err(WireError::InvalidRange));
+        assert_eq!(decode(&[1, 0, 2, 0]), Err(WireError::InvalidBoolean));
+        assert_eq!(decode(&[1, 0, 1, 1]), Err(WireError::ReservedNonzero));
+        assert_eq!(decode(&[1, 0, 1]), Err(WireError::WrongPayloadLength));
     }
 
     #[test]

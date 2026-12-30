@@ -104,6 +104,17 @@ A minor-zero service never receives these messages. A renderer enables the
 corresponding stock buttons only when the negotiated minor is at least one and
 the existing hardware feature bit is present.
 
+### Minor-two additions
+
+Minor two retains every earlier message and adds one:
+
+| Value | Direction | Message | Exact payload |
+| --- | --- | --- | --- |
+| `0x000a` | client to service | `SetKey` | 4 bytes: `key:u16`, `pressed:u8`, `reserved:u8` |
+
+A renderer sends it only when the negotiated minor is at least two, and uses
+`TapKeys` otherwise. It needs no feature bit.
+
 Boolean bytes are exactly zero or one. `buffer_id` and `frame_id` are nonzero.
 Damage count is at most 64; contact count is at most ten; active contact IDs
 are unique and at most 15. Coordinates are bounded to the negotiated display.
@@ -185,11 +196,12 @@ The user process may request only these root operations:
 
 | Operation | Payload and limits |
 | --- | --- |
-| `TapKeys` | one to four enumerated Linux input key codes; pressed then released atomically. Minor zero allows only Esc (`1`), F1 through F10 (`59` through `68`), F11 (`87`), and F12 (`88`). |
+| `TapKeys` | one to four enumerated Linux input key codes; each is pressed, then released after at least 40 ms, so that programs that sample key state once per frame see it. Minor zero allows only Esc (`1`), F1 through F10 (`59` through `68`), F11 (`87`), and F12 (`88`). |
 | `SetDisplayBrightness` | absolute integer from 0 through 100 |
 | `SetKeyboardBacklight` | absolute integer from 0 through 100 |
 | `StepDisplayBrightness` | minor one: direction down or up |
 | `StepKeyboardBacklight` | minor one: direction down or up |
+| `SetKey` | minor two: one key code from the `TapKeys` list, and whether it is down |
 | `CancelTouchId` | no payload; uses the cancellation protocol below |
 
 The service validates every value, rate-limits requests, and returns `Ack` or a
@@ -197,6 +209,11 @@ typed `Error`. It accepts no command string, executable path, environment,
 shell fragment, arbitrary input event, arbitrary device node, or arbitrary
 file path. On disconnect it releases any synthesized keys, unmaps all buffers,
 and clears queued actions.
+
+A key pressed with `SetKey` stays down until the renderer releases it, the last
+finger leaves the Touch Bar, or the renderer disconnects. A release less than
+40 ms after its press is acknowledged at once and emitted when that time is up.
+Setting a key to the state it is already in is acknowledged and does nothing.
 
 The service implements `TapKeys` and `CancelTouchId` unconditionally. It
 dynamically discovers display and keyboard-backlight classes without packaged

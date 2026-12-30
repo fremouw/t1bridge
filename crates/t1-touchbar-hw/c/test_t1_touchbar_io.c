@@ -321,15 +321,27 @@ static void test_uinput_key_allowlist(void)
 	device = t1_touchbar_uinput_test_device(descriptors[1]);
 	EXPECT_TRUE(device != NULL);
 	for (index = 0; index < sizeof(expected) / sizeof(expected[0]); ++index) {
-		EXPECT_TRUE(t1_touchbar_uinput_tap(
+		EXPECT_TRUE(t1_touchbar_uinput_release(
+				    device, (enum t1_touchbar_key)index) ==
+			    T1_TOUCHBAR_IO_ERROR_PROTOCOL);
+		EXPECT_TRUE(t1_touchbar_uinput_press(
 				    device, (enum t1_touchbar_key)index) ==
 			    T1_TOUCHBAR_IO_OK);
+		EXPECT_TRUE(t1_touchbar_uinput_test_held(device) ==
+			    (1U << index));
+		EXPECT_TRUE(t1_touchbar_uinput_press(
+				    device, (enum t1_touchbar_key)index) ==
+			    T1_TOUCHBAR_IO_ERROR_PROTOCOL);
+		EXPECT_TRUE(t1_touchbar_uinput_release(
+				    device, (enum t1_touchbar_key)index) ==
+			    T1_TOUCHBAR_IO_OK);
+		EXPECT_TRUE(t1_touchbar_uinput_test_held(device) == 0U);
 		expect_key_sequence(descriptors[0], expected[index]);
 	}
-	EXPECT_TRUE(t1_touchbar_uinput_tap(
+	EXPECT_TRUE(t1_touchbar_uinput_press(
 			    device, (enum t1_touchbar_key)-1) ==
 		    T1_TOUCHBAR_IO_ERROR_ARGUMENT);
-	EXPECT_TRUE(t1_touchbar_uinput_tap(
+	EXPECT_TRUE(t1_touchbar_uinput_release(
 			    device, (enum t1_touchbar_key)13) ==
 		    T1_TOUCHBAR_IO_ERROR_ARGUMENT);
 	EXPECT_TRUE(t1_touchbar_uinput_release_all(device) == T1_TOUCHBAR_IO_OK);
