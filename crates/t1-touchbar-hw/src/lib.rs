@@ -4,6 +4,8 @@ pub mod client_state;
 pub mod digitizer;
 pub mod frame_state;
 pub mod input_state;
+#[cfg(feature = "service")]
+mod key_hold;
 pub mod packet;
 #[cfg(feature = "service")]
 pub mod service;

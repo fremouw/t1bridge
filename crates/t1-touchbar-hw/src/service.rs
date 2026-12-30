@@ -14,7 +14,7 @@ use t1_platform::system_brightness::{BrightnessKind, BrightnessStep, SystemBrigh
 use t1_platform::touchbar_drm::{TouchBarDamageRectangle, TouchBarDisplay, TouchBarDrmError};
 use t1_platform::touchbar_io::{
     ClientInterest, DigitizerRead, EventWait, FnRead, ReadyInputs, TouchBarDigitizer,
-    TouchBarFnInput, TouchBarKey, TouchBarKeyboard, wait_events,
+    TouchBarFnInput, TouchBarIoError, TouchBarKey, TouchBarKeyboard, wait_events,
 };
 use t1_platform::touchbar_session::{
     SessionBrightnessKind, SessionRevalidation, TouchBarSessionWatch,
@@ -23,12 +23,13 @@ use t1_platform::touchbar_session::{
 use crate::digitizer::{DisplayDimensions, parse_digitizer_payload};
 use crate::frame_state::{FrameLayout, FrameState, FrameStateError, VerifiedBufferMetadata};
 use crate::input_state::{InputFrame, InputState};
+use crate::key_hold::{KeyEdge, KeyHolds};
 use crate::packet::MAX_PACKET_LENGTH;
 use crate::touchid_cancel::{CancelTouchIdOutcome, cancel_touch_id};
 use crate::wire::{
     AncillaryMetadata, ClientMessage, Envelope, ErrorCode, FeatureBits, FrameReleased, HelloAck,
-    InputContact, KeyCode, PixelFormat, ServiceMessage, SubmitFrame, WireInputFrame, decode_client,
-    encode_service,
+    InputContact, KeyCode, PixelFormat, SET_KEY_MINOR, ServiceMessage, SubmitFrame, WireInputFrame,
+    decode_client, encode_service,
 };
 
 const SOCKET_PATH: &std::ffi::CStr = c"/run/t1bridge/touchbar.sock";
@@ -211,6 +212,7 @@ struct RequestServices<'a> {
     dimensions: DisplayDimensions,
     layout: FrameLayout,
     keyboard: &'a mut TouchBarKeyboard,
+    keys: &'a mut KeyHolds,
     actions: &'a mut HardwareActions,
     session: &'a mut TouchBarSessionWatch,
 }
@@ -300,6 +302,7 @@ impl Connection {
 /// # Errors
 ///
 /// Returns only redaction-safe, static failure categories.
+#[allow(clippy::too_many_lines)]
 pub fn run() -> Result<(), ServiceError> {
     let listen_pid = env::var("LISTEN_PID").map_err(|_| ServiceError::Activation)?;
     let listen_fds = env::var("LISTEN_FDS").map_err(|_| ServiceError::Activation)?;
@@ -319,6 +322,7 @@ pub fn run() -> Result<(), ServiceError> {
     let initial_fn = function.pressed().map_err(|_| ServiceError::Input)?;
     let mut keyboard = observe_hardware(Stage::KeyboardCreate, TouchBarKeyboard::create)
         .map_err(|_| ServiceError::Keyboard)?;
+    let mut keys = KeyHolds::default();
     let mut actions = HardwareActions::discover();
     let mut session = observe_hardware(Stage::SessionWatch, TouchBarSessionWatch::new)
         .map_err(|_| ServiceError::Session)?;
@@ -336,6 +340,7 @@ pub fn run() -> Result<(), ServiceError> {
                     &mut connection,
                     &mut session,
                     &mut keyboard,
+                    &mut keys,
                     &mut input_state,
                     origin,
                 )?;
@@ -355,30 +360,36 @@ pub fn run() -> Result<(), ServiceError> {
                 &mut connection,
                 &mut session,
                 &mut keyboard,
+                &mut keys,
                 &mut input_state,
                 origin,
             )?;
         }
 
-        if let Some(active) = connection.as_mut()
-            && active.control.is_none()
-            && receive_request(
-                active,
-                &mut receive_buffer,
-                RequestServices {
-                    dimensions,
-                    layout,
-                    keyboard: &mut keyboard,
-                    actions: &mut actions,
-                    session: &mut session,
-                },
-            )
-            .is_err()
+        let keys_failed = emit_edges(&mut keyboard, keys.take_due(Instant::now())).is_err();
+        if keys_failed
+            || connection.as_mut().is_some_and(|active| {
+                active.control.is_none()
+                    && receive_request(
+                        active,
+                        &mut receive_buffer,
+                        RequestServices {
+                            dimensions,
+                            layout,
+                            keyboard: &mut keyboard,
+                            keys: &mut keys,
+                            actions: &mut actions,
+                            session: &mut session,
+                        },
+                    )
+                    .is_err()
+            })
         {
             revoke(
                 &mut connection,
                 &mut session,
                 &mut keyboard,
+                &mut keys,
                 &mut input_state,
                 origin,
             )?;
@@ -402,6 +413,7 @@ pub fn run() -> Result<(), ServiceError> {
             &mut digitizer,
             &mut function,
             &mut input_state,
+            &mut keys,
             &mut connection,
             dimensions,
             origin,
@@ -450,6 +462,7 @@ fn process_input(
     digitizer: &mut TouchBarDigitizer,
     function: &mut TouchBarFnInput,
     input_state: &mut InputState,
+    keys: &mut KeyHolds,
     connection: &mut Option<Connection>,
     dimensions: DisplayDimensions,
     origin: Instant,
@@ -462,6 +475,7 @@ fn process_input(
                         parse_digitizer_payload(&bytes).map_err(|_| ServiceError::Input)?;
                     let now = Instant::now();
                     let frame = input_state.ingest_touch(now.duration_since(origin), &report);
+                    keys.observe_touch(frame.contacts.iter().any(|contact| contact.tip));
                     if let Some(active) = connection.as_mut() {
                         active.queue_input(&frame, dimensions);
                     }
@@ -571,21 +585,27 @@ fn handle_request(
         ClientMessage::SubmitFrame(frame) => {
             queue_frame_submission(connection, request_id, dimensions, &frame)
         }
-        ClientMessage::TapKeys(keys) => {
-            for key in keys.keys {
-                if services.keyboard.tap(platform_key(key)).is_err() {
-                    if services.keyboard.release_all().is_err() {
-                        return Err(());
-                    }
-                    return connection.queue_error(request_id, ErrorCode::IoFailure, dimensions);
-                }
+        ClientMessage::TapKeys(tap) => {
+            let now = Instant::now();
+            let edges = tap
+                .keys
+                .into_iter()
+                .flat_map(|key| services.keys.tap(key, now))
+                .collect();
+            queue_key_edges(connection, request_id, services, edges)
+        }
+        ClientMessage::SetKey(change) => {
+            if connection.negotiated_minor.unwrap_or(0) < SET_KEY_MINOR {
+                return connection.queue_error(request_id, ErrorCode::Unsupported, dimensions);
             }
-            connection.queue_control(
-                request_id,
-                ServiceMessage::Ack,
-                Some(dimensions),
-                AfterSend::None,
-            )
+            let edges = if change.pressed {
+                services.keys.press(change.key, Instant::now())
+            } else {
+                // The service loop emits it, once the press has lasted long enough.
+                services.keys.release(change.key);
+                Vec::new()
+            };
+            queue_key_edges(connection, request_id, services, edges)
         }
         ClientMessage::CancelTouchId => queue_cancellation(connection, request_id, dimensions),
         ClientMessage::SetDisplayBrightness(percentage) => queue_brightness(
@@ -628,6 +648,35 @@ fn handle_request(
             connection.queue_error(request_id, ErrorCode::Unsupported, dimensions)
         }
     }
+}
+
+fn emit_edges(keyboard: &mut TouchBarKeyboard, edges: Vec<KeyEdge>) -> Result<(), TouchBarIoError> {
+    for edge in edges {
+        match edge {
+            KeyEdge::Press(key) => keyboard.press(platform_key(key))?,
+            KeyEdge::Release(key) => keyboard.release(platform_key(key))?,
+        }
+    }
+    Ok(())
+}
+
+fn queue_key_edges(
+    connection: &mut Connection,
+    request_id: u32,
+    services: &mut RequestServices<'_>,
+    edges: Vec<KeyEdge>,
+) -> Result<(), ()> {
+    if emit_edges(services.keyboard, edges).is_err() {
+        services.keys.clear();
+        services.keyboard.release_all().map_err(|_| ())?;
+        return connection.queue_error(request_id, ErrorCode::IoFailure, services.dimensions);
+    }
+    connection.queue_control(
+        request_id,
+        ServiceMessage::Ack,
+        Some(services.dimensions),
+        AfterSend::None,
+    )
 }
 
 fn queue_buffer_registration(
@@ -915,6 +964,7 @@ fn revoke(
     connection: &mut Option<Connection>,
     session: &mut TouchBarSessionWatch,
     keyboard: &mut TouchBarKeyboard,
+    keys: &mut KeyHolds,
     input_state: &mut InputState,
     origin: Instant,
 ) -> Result<(), ServiceError> {
@@ -928,6 +978,7 @@ fn revoke(
         active.disconnect();
     }
     let released = keyboard.release_all().is_ok();
+    keys.clear();
     session.release();
     let _ = input_state.touch_idle(origin.elapsed());
     if !released {

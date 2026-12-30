@@ -430,7 +430,9 @@ unsafe extern "C" {
     #[cfg(feature = "touchbar-io")]
     fn t1_touchbar_uinput_create(device: *mut *mut RawTouchBarKeyboard) -> c_int;
     #[cfg(feature = "touchbar-io")]
-    fn t1_touchbar_uinput_tap(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int;
+    fn t1_touchbar_uinput_press(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int;
+    #[cfg(feature = "touchbar-io")]
+    fn t1_touchbar_uinput_release(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int;
     #[cfg(feature = "touchbar-io")]
     fn t1_touchbar_uinput_release_all(device: *mut RawTouchBarKeyboard) -> c_int;
     #[cfg(feature = "touchbar-io")]
@@ -1802,10 +1804,17 @@ pub(super) fn create_touchbar_keyboard() -> (c_int, *mut RawTouchBarKeyboard) {
 }
 
 #[cfg(feature = "touchbar-io")]
-pub(super) fn tap_touchbar_key(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int {
+pub(super) fn press_touchbar_key(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int {
     // SAFETY: the safe wrapper supplies its exclusively owned live handle and
     // a discriminant from the native allowlist.
-    unsafe { t1_touchbar_uinput_tap(device, key) }
+    unsafe { t1_touchbar_uinput_press(device, key) }
+}
+
+#[cfg(feature = "touchbar-io")]
+pub(super) fn release_touchbar_key(device: *mut RawTouchBarKeyboard, key: c_int) -> c_int {
+    // SAFETY: the safe wrapper supplies its exclusively owned live handle and
+    // a discriminant from the native allowlist.
+    unsafe { t1_touchbar_uinput_release(device, key) }
 }
 
 #[cfg(feature = "touchbar-io")]

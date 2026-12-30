@@ -127,7 +127,7 @@ configure_failure:
 	return T1_TOUCHBAR_IO_ERROR_IO;
 }
 
-enum t1_touchbar_io_status t1_touchbar_uinput_tap(
+enum t1_touchbar_io_status t1_touchbar_uinput_press(
 	struct t1_touchbar_uinput *device, enum t1_touchbar_key key)
 {
 	uint16_t mask;
@@ -143,6 +143,19 @@ enum t1_touchbar_io_status t1_touchbar_uinput_tap(
 			device->held &= (uint16_t)~mask;
 		return T1_TOUCHBAR_IO_ERROR_IO;
 	}
+	return T1_TOUCHBAR_IO_OK;
+}
+
+enum t1_touchbar_io_status t1_touchbar_uinput_release(
+	struct t1_touchbar_uinput *device, enum t1_touchbar_key key)
+{
+	uint16_t mask;
+
+	if (device == NULL || device->descriptor < 0 || !valid_key(key))
+		return T1_TOUCHBAR_IO_ERROR_ARGUMENT;
+	mask = (uint16_t)(UINT16_C(1) << (unsigned int)key);
+	if ((device->held & mask) == 0)
+		return T1_TOUCHBAR_IO_ERROR_PROTOCOL;
 	if (emit(device, key, 0) != 0)
 		return T1_TOUCHBAR_IO_ERROR_IO;
 	device->held &= (uint16_t)~mask;

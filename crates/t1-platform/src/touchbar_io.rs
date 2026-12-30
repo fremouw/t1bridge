@@ -372,14 +372,29 @@ impl TouchBarKeyboard {
         }
     }
 
-    /// Emits one complete press/release tap for an allowlisted key.
+    /// Presses an allowlisted key, which stays down until it is released.
     ///
     /// # Errors
     ///
-    /// Returns [`TouchBarIoError`] if the event sequence cannot be written.
-    pub fn tap(&mut self, key: TouchBarKey) -> Result<(), TouchBarIoError> {
+    /// Returns [`TouchBarIoError`] if the key is already held or the event
+    /// cannot be written.
+    pub fn press(&mut self, key: TouchBarKey) -> Result<(), TouchBarIoError> {
         let native = self.native.ok_or(TouchBarIoError::Closed)?;
-        match NativeStatus::from_status(ffi::tap_touchbar_key(native.as_ptr(), key as i32))? {
+        match NativeStatus::from_status(ffi::press_touchbar_key(native.as_ptr(), key as i32))? {
+            NativeStatus::Complete => Ok(()),
+            NativeStatus::Idle | NativeStatus::Resync => Err(TouchBarIoError::Unknown),
+        }
+    }
+
+    /// Releases a held key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TouchBarIoError`] if the key is not held or the event cannot
+    /// be written.
+    pub fn release(&mut self, key: TouchBarKey) -> Result<(), TouchBarIoError> {
+        let native = self.native.ok_or(TouchBarIoError::Closed)?;
+        match NativeStatus::from_status(ffi::release_touchbar_key(native.as_ptr(), key as i32))? {
             NativeStatus::Complete => Ok(()),
             NativeStatus::Idle | NativeStatus::Resync => Err(TouchBarIoError::Unknown),
         }

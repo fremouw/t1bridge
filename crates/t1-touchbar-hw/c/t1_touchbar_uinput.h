@@ -25,8 +25,12 @@ struct t1_touchbar_uinput;
 enum t1_touchbar_io_status t1_touchbar_uinput_create(
 	struct t1_touchbar_uinput **device);
 
-/* Emits one complete press/sync/release/sync sequence. */
-enum t1_touchbar_io_status t1_touchbar_uinput_tap(
+/* Emits press/sync and tracks the key until its release is confirmed. */
+enum t1_touchbar_io_status t1_touchbar_uinput_press(
+	struct t1_touchbar_uinput *device, enum t1_touchbar_key key);
+
+/* Emits release/sync for a held key. */
+enum t1_touchbar_io_status t1_touchbar_uinput_release(
 	struct t1_touchbar_uinput *device, enum t1_touchbar_key key);
 
 /* Retries release for every key whose prior release was not confirmed. */
